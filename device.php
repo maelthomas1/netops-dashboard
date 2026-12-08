@@ -26,7 +26,7 @@ if (isset($_GET['report_id']) && $_GET['report_id'] !== '') {
     }
 }
 
-// 3. Filtrage des rapports de l'heure en cours (ex: 10h00 -> 10h13 en heure de Paris)
+// 3. Filtrage des rapports de l'heure en cours (ex: 10h00 -> 10h20 en heure de Paris)
 $tz = new DateTimeZone('Europe/Paris');
 $nowParis = new DateTime('now', $tz);
 $currentHourStart = (clone $nowParis)->setTime((int)$nowParis->format('H'), 0, 0);
@@ -155,16 +155,15 @@ if ($groupBy === 'hour') {
     }
 
     foreach ($buckets as $bucket) {
-        $hourlyChartData['labels'][] = $bucket['label'];
-        $hourlyChartData['cpu'][]    = round(array_sum($bucket['cpu']) / count($bucket['cpu']), 4);
-        $hourlyChartData['ram'][]    = round(array_sum($bucket['ram']) / count($bucket['ram']), 2);
+        $hourlyChartData['labels'][] =$bucket['label'];
+        $hourlyChartData['cpu'][]    = round(array_sum($bucket['cpu']) / count($bucket['cpu']), 4);$hourlyChartData['ram'][]    = round(array_sum($bucket['ram']) / count($bucket['ram']), 2);
     }
 }
 
-$metrics  = $report['metrics'] ?? [];
-$cpu      = $metrics['cpu'] ?? [];
-$mem      = $metrics['memory'] ?? [];
-$disks    = $metrics['disk'] ?? [];
+$metrics  =$report['metrics'] ?? [];
+$cpu      =$metrics['cpu'] ?? [];
+$mem      =$metrics['memory'] ?? [];
+$disks    =$metrics['disk'] ?? [];
 $isOnline = !empty($device['is_online']);
 ?>
 <!DOCTYPE html>
@@ -175,6 +174,7 @@ $isOnline = !empty($device['is_online']);
     <title>Détail - <?= htmlspecialchars($device['hostname'] ?? 'Inconnu') ?></title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1/dist/chartjs-plugin-zoom.min.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
 <body data-ws-url="<?= htmlspecialchars(WS_BASE_URL . '/ws/dashboard') ?>" class="bg-slate-50 text-slate-800 font-sans antialiased h-full flex">
@@ -292,14 +292,19 @@ $isOnline = !empty($device['is_online']);
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <!-- Graphique 1 : Heure en cours -->
             <div class="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
-                <div class="flex justify-between items-center mb-4">
+                <div class="flex justify-between items-center gap-2 mb-4">
                     <div>
                         <h3 class="text-sm font-semibold text-slate-800">Activité temps réel (heure en cours)</h3>
-                        <p class="text-xs text-slate-400">Depuis <span id="current-hour-label"><?= $currentHourStart->format('H\h00') ?></span> jusqu'à maintenant</p>
+                        <p class="text-xs text-slate-400">Depuis <span id="current-hour-label"><?= $currentHourStart->format('H\h00') ?></span> jusqu'à maintenant • Glisser ou molette pour zoomer</p>
                     </div>
-                    <span class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-600">
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="reset-realtime-zoom" class="text-xs px-2.5 py-1 rounded-md bg-slate-100 text-slate-600 hover:bg-slate-200 transition" title="Réinitialiser le zoom">
+                            <i class="fa-solid fa-magnifying-glass-minus"></i> Reset
+                        </button>
+                        <span class="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-600">
                             <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-ping"></span> Live
                         </span>
+                    </div>
                 </div>
                 <div class="relative h-64">
                     <canvas id="realtimeChart"></canvas>
@@ -311,15 +316,18 @@ $isOnline = !empty($device['is_online']);
                 <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
                     <div>
                         <h3 class="text-sm font-semibold text-slate-800">Historique des moyennes</h3>
-                        <p class="text-xs text-slate-400"><?= htmlspecialchars($rangeConfig[$range]['subtitle']) ?></p>
+                        <p class="text-xs text-slate-400"><?= htmlspecialchars($rangeConfig[$range]['subtitle']) ?> • Glisser ou molette pour zoomer</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                        <?php foreach ($rangeConfig as $key => $cfg): ?>
-                            <a href="device.php?id=<?= urlencode($device['id']) ?>&range=<?= $key ?>"
-                               class="px-2.5 py-1 rounded-md font-medium transition <?= $range === $key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' ?>">
+                        <?php foreach ($rangeConfig as $key =>$cfg): ?>
+                            <a href="device.php?id=<?= urlencode($device['id']) ?>&range=<?=$key ?>"
+                               class="px-2.5 py-1 rounded-md font-medium transition <?= $range ===$key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' ?>">
                                 <?= htmlspecialchars($cfg['label']) ?>
                             </a>
                         <?php endforeach; ?>
+                        <button type="button" id="reset-hourly-zoom" class="px-2.5 py-1 rounded-md font-medium bg-slate-100 text-slate-600 hover:bg-slate-200 transition" title="Réinitialiser le zoom">
+                            <i class="fa-solid fa-magnifying-glass-minus"></i> Reset
+                        </button>
                         <span class="text-xs font-mono text-slate-400 bg-slate-100 px-2.5 py-1 rounded-md">
                             <?= count($hourlyChartData['labels']) ?><?= htmlspecialchars($rangeConfig[$range]['unit']) ?>
                         </span>
@@ -352,7 +360,7 @@ $isOnline = !empty($device['is_online']);
                         </tr>
                         </thead>
                         <tbody id="live-disks-tbody" class="divide-y divide-slate-100 text-sm">
-                        <?php foreach ($disks as $disk): ?>
+                        <?php foreach ($disks as$disk): ?>
                             <tr class="hover:bg-slate-50/80 transition">
                                 <td class="py-4 px-6 font-mono font-medium text-slate-700 flex items-center gap-2.5">
                                     <i class="fa-solid fa-folder-open text-slate-400 text-xs"></i>
@@ -419,7 +427,7 @@ $isOnline = !empty($device['is_online']);
                             <td colspan="6" class="py-6 px-6 text-center text-xs text-slate-400">Aucun rapport enregistré pour cette machine.</td>
                         </tr>
                     <?php else: ?>
-                        <?php foreach ($deviceReports as $rep): ?>
+                        <?php foreach ($deviceReports as$rep): ?>
                             <tr class="hover:bg-slate-50/80 transition">
                                 <td class="py-3.5 px-6 font-mono text-xs font-semibold text-slate-700">#<?= (int)$rep['id'] ?></td>
                                 <td class="py-3.5 px-6 text-xs text-slate-600"><?= formatIsoDate($rep['send_at'] ?? null) ?></td>
