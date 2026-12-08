@@ -1,6 +1,6 @@
 <?php
 
-const API_SERVER_HOST = 'localhost:8080';
+const API_SERVER_HOST = '10.29.160.96';
 const API_BASE_URL = 'http://' . API_SERVER_HOST;
 const WS_BASE_URL = 'ws://' . API_SERVER_HOST;
 
@@ -12,7 +12,6 @@ function callApi(string $endpoint): ?array {
 
     $response = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
 
     if ($httpCode < 200 || $httpCode >= 300 || $response === false) {
         return null;

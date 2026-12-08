@@ -26,7 +26,7 @@ if (isset($_GET['report_id']) && $_GET['report_id'] !== '') {
     }
 }
 
-// 3. Filtrage des rapports de l'heure creuse en cours (ex: 13h00 -> 13h34 en heure de Paris)
+// 3. Filtrage des rapports de l'heure en cours (ex: 10h00 -> 10h13 en heure de Paris)
 $tz = new DateTimeZone('Europe/Paris');
 $nowParis = new DateTime('now', $tz);
 $currentHourStart = (clone $nowParis)->setTime((int)$nowParis->format('H'), 0, 0);
@@ -42,18 +42,14 @@ $currentHourReports = array_filter($deviceReports, function ($r) use ($tz, $curr
     }
 });
 
-// Tri chronologique (du plus ancien au plus récent) pour les graphiques
+// Tri chronologique (du plus ancien au plus récent) pour le graphique temps réel
 usort($currentHourReports, fn($a, $b) => strtotime($a['send_at']) <=> strtotime($b['send_at']));
 
-$hourlyAveragesSorted = $deviceAverages;
-usort($hourlyAveragesSorted, fn($a, $b) => strtotime($a['period_start']) <=> strtotime($b['period_start']));
-$hourlyAveragesSorted = array_slice($hourlyAveragesSorted, -24); // 24 dernières heures
-
-// Préparation des séries JSON pour Chart.js
+// Préparation des séries JSON temps réel pour Chart.js
 $realtimeChartData = [
-        'labels' => [],
-        'cpu'    => [],
-        'ram'    => [],
+    'labels' => [],
+    'cpu'    => [],
+    'ram'    => [],
 ];
 foreach ($currentHourReports as $r) {
     $dt = (new DateTime($r['send_at']))->setTimezone($tz);
@@ -62,16 +58,107 @@ foreach ($currentHourReports as $r) {
     $realtimeChartData['ram'][]    = round((float)($r['metrics']['memory']['usage_percent'] ?? 0), 2);
 }
 
-$hourlyChartData = [
-        'labels' => [],
-        'cpu'    => [],
-        'ram'    => [],
+// 4. Gestion de la période et agrégation des moyennes (12h / 24h / 7j / 30j / 90j)
+$rangeConfig = [
+    '12h' => [
+        'label'    => '12h',
+        'subtitle' => 'Moyennes horaires CPU & RAM (12 dernières heures)',
+        'unit'     => 'h',
+        'modify'   => '-12 hours',
+        'groupBy'  => 'hour',
+    ],
+    '24h' => [
+        'label'    => '24h',
+        'subtitle' => 'Moyennes horaires CPU & RAM (24 dernières heures)',
+        'unit'     => 'h',
+        'modify'   => '-24 hours',
+        'groupBy'  => 'hour',
+    ],
+    '7d' => [
+        'label'    => '7 jours',
+        'subtitle' => 'Moyennes horaires CPU & RAM (7 derniers jours)',
+        'unit'     => 'h',
+        'modify'   => '-7 days',
+        'groupBy'  => 'hour',
+    ],
+    '30d' => [
+        'label'    => '30 jours',
+        'subtitle' => 'Moyennes journalières CPU & RAM (30 derniers jours)',
+        'unit'     => 'j',
+        'modify'   => '-30 days',
+        'groupBy'  => 'day',
+    ],
+    '90d' => [
+        'label'    => '90 jours',
+        'subtitle' => 'Moyennes journalières CPU & RAM (90 derniers jours)',
+        'unit'     => 'j',
+        'modify'   => '-90 days',
+        'groupBy'  => 'day',
+    ],
 ];
-foreach ($hourlyAveragesSorted as $avg) {
-    $dt = (new DateTime($avg['period_start']))->setTimezone($tz);
-    $hourlyChartData['labels'][] = $dt->format('d/m H\h');
-    $hourlyChartData['cpu'][]    = round((float)($avg['cpu_usage_percent'] ?? 0), 2);
-    $hourlyChartData['ram'][]    = round((float)($avg['mem_usage_percent'] ?? 0), 2);
+
+$range = $_GET['range'] ?? '30d';
+if (!isset($rangeConfig[$range])) {
+    $range = '30d';
+}
+
+$cutoff = (clone $nowParis)->modify($rangeConfig[$range]['modify']);
+
+// Tri chronologique (du plus ancien au plus récent)
+$sortedAverages = $deviceAverages;
+usort($sortedAverages, fn($a, $b) => strtotime($a['period_start']) <=> strtotime($b['period_start']));
+
+// Filtrage sur la plage sélectionnée
+$filteredAverages = array_filter($sortedAverages, function ($avg) use ($tz, $cutoff) {
+    if (empty($avg['period_start'])) {
+        return false;
+    }
+    try {
+        $dt = (new DateTime($avg['period_start']))->setTimezone($tz);
+        return $dt >= $cutoff;
+    } catch (Exception $e) {
+        return false;
+    }
+});
+
+// Préparation des séries JSON historiques pour Chart.js
+$hourlyChartData = [
+    'labels' => [],
+    'cpu'    => [],
+    'ram'    => [],
+];
+
+$groupBy = $rangeConfig[$range]['groupBy'];
+
+if ($groupBy === 'hour') {
+    foreach ($filteredAverages as $avg) {
+        $dt = (new DateTime($avg['period_start']))->setTimezone($tz);
+        $hourlyChartData['labels'][] = $dt->format('d/m H\h');
+        $hourlyChartData['cpu'][]    = round((float)($avg['cpu_usage_percent'] ?? 0), 4);
+        $hourlyChartData['ram'][]    = round((float)($avg['mem_usage_percent'] ?? 0), 2);
+    }
+} else { // 'day'
+    $buckets = [];
+    foreach ($filteredAverages as $avg) {
+        $dt = (new DateTime($avg['period_start']))->setTimezone($tz);
+        $key = $dt->format('Y-m-d');
+
+        if (!isset($buckets[$key])) {
+            $buckets[$key] = [
+                'label' => $dt->format('d/m'),
+                'cpu'   => [],
+                'ram'   => [],
+            ];
+        }
+        $buckets[$key]['cpu'][] = (float)($avg['cpu_usage_percent'] ?? 0);
+        $buckets[$key]['ram'][] = (float)($avg['mem_usage_percent'] ?? 0);
+    }
+
+    foreach ($buckets as $bucket) {
+        $hourlyChartData['labels'][] = $bucket['label'];
+        $hourlyChartData['cpu'][]    = round(array_sum($bucket['cpu']) / count($bucket['cpu']), 4);
+        $hourlyChartData['ram'][]    = round(array_sum($bucket['ram']) / count($bucket['ram']), 2);
+    }
 }
 
 $metrics  = $report['metrics'] ?? [];
@@ -157,7 +244,8 @@ $isOnline = !empty($device['is_online']);
                 </div>
                 <div>
                     <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">Uptime</span>
-                    <span id="live-uptime" class="text-sm font-medium text-slate-700"><?= formatUptime((int)($report['metrics']['uptime_seconds'] ?? 0)) ?></span>                </div>
+                    <span id="live-uptime" class="text-sm font-medium text-slate-700"><?= formatUptime((int)($report['metrics']['uptime_seconds'] ?? 0)) ?></span>
+                </div>
             </div>
         </div>
 
@@ -200,9 +288,9 @@ $isOnline = !empty($device['is_online']);
             </div>
         </div>
 
-        <!-- Graphiques : Heure en cours (Temps réel) & Moyennes heure par heure -->
+        <!-- Graphiques : Heure en cours (Temps réel) & Historique des moyennes -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <!-- Graphique 1 : Heure creuse en cours -->
+            <!-- Graphique 1 : Heure en cours -->
             <div class="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
                 <div class="flex justify-between items-center mb-4">
                     <div>
@@ -218,16 +306,24 @@ $isOnline = !empty($device['is_online']);
                 </div>
             </div>
 
-            <!-- Graphique 2 : Moyennes heure par heure -->
+            <!-- Graphique 2 : Historique des moyennes (12h / 24h / 7j / 30j / 90j) -->
             <div class="bg-white border border-slate-200 rounded-xl p-6 shadow-xs">
-                <div class="flex justify-between items-center mb-4">
+                <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
                     <div>
-                        <h3 class="text-sm font-semibold text-slate-800">Historique heure par heure</h3>
-                        <p class="text-xs text-slate-400">Moyennes horaires CPU & RAM (24 dernières heures)</p>
+                        <h3 class="text-sm font-semibold text-slate-800">Historique des moyennes</h3>
+                        <p class="text-xs text-slate-400"><?= htmlspecialchars($rangeConfig[$range]['subtitle']) ?></p>
                     </div>
-                    <span class="text-xs font-mono text-slate-400 bg-slate-100 px-2.5 py-1 rounded-md">
-                            <?= count($hourlyChartData['labels']) ?>h enregistrées
+                    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                        <?php foreach ($rangeConfig as $key => $cfg): ?>
+                            <a href="device.php?id=<?= urlencode($device['id']) ?>&range=<?= $key ?>"
+                               class="px-2.5 py-1 rounded-md font-medium transition <?= $range === $key ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' ?>">
+                                <?= htmlspecialchars($cfg['label']) ?>
+                            </a>
+                        <?php endforeach; ?>
+                        <span class="text-xs font-mono text-slate-400 bg-slate-100 px-2.5 py-1 rounded-md">
+                            <?= count($hourlyChartData['labels']) ?><?= htmlspecialchars($rangeConfig[$range]['unit']) ?>
                         </span>
+                    </div>
                 </div>
                 <div class="relative h-64">
                     <canvas id="hourlyChart"></canvas>
@@ -288,7 +384,7 @@ $isOnline = !empty($device['is_online']);
                         <i class="fa-solid fa-code text-indigo-600"></i>
                         <span>Détail JSON — Rapport #<?= (int)$inspectedReport['id'] ?></span>
                     </div>
-                    <a href="device.php?id=<?= urlencode($device['id']) ?>" class="text-xs text-slate-500 hover:text-slate-800">
+                    <a href="device.php?id=<?= urlencode($device['id']) ?>&range=<?= urlencode($range) ?>" class="text-xs text-slate-500 hover:text-slate-800">
                         <i class="fa-solid fa-xmark"></i> Fermer
                     </a>
                 </div>
@@ -327,10 +423,11 @@ $isOnline = !empty($device['is_online']);
                             <tr class="hover:bg-slate-50/80 transition">
                                 <td class="py-3.5 px-6 font-mono text-xs font-semibold text-slate-700">#<?= (int)$rep['id'] ?></td>
                                 <td class="py-3.5 px-6 text-xs text-slate-600"><?= formatIsoDate($rep['send_at'] ?? null) ?></td>
-                                <td class="py-3.5 px-6 text-xs text-slate-600"><?= formatUptime((int)($rep['metrics']['uptime_seconds'] ?? 0)) ?></td>                                <td class="py-3.5 px-6 font-mono text-xs font-medium text-indigo-600"><?= round((float)($rep['metrics']['cpu']['usage_percent'] ?? 0), 2) ?>%</td>
+                                <td class="py-3.5 px-6 text-xs text-slate-600"><?= formatUptime((int)($rep['metrics']['uptime_seconds'] ?? 0)) ?></td>
+                                <td class="py-3.5 px-6 font-mono text-xs font-medium text-indigo-600"><?= round((float)($rep['metrics']['cpu']['usage_percent'] ?? 0), 2) ?>%</td>
                                 <td class="py-3.5 px-6 font-mono text-xs font-medium text-cyan-600"><?= round((float)($rep['metrics']['memory']['usage_percent'] ?? 0), 2) ?>%</td>
                                 <td class="py-3.5 px-6 text-right">
-                                    <a href="device.php?id=<?= urlencode($device['id']) ?>&report_id=<?= (int)$rep['id'] ?>"
+                                    <a href="device.php?id=<?= urlencode($device['id']) ?>&range=<?= urlencode($range) ?>&report_id=<?= (int)$rep['id'] ?>"
                                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-600 transition">
                                         <i class="fa-solid fa-code"></i> JSON
                                     </a>
@@ -350,11 +447,11 @@ $isOnline = !empty($device['is_online']);
     window.DEVICE_CHART_DATA = {
         deviceId: <?= json_encode($device['id']) ?>,
         currentHour: <?= (int)$nowParis->format('H') ?>,
+        range: <?= json_encode($range) ?>,
         realtime: <?= json_encode($realtimeChartData) ?>,
         hourly: <?= json_encode($hourlyChartData) ?>
     };
 </script>
-<script src="js/ws_dashboard.js"></script>
 <script src="js/device_charts.js"></script>
 </body>
 </html>

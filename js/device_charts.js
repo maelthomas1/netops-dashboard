@@ -2,7 +2,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const cfg = window.DEVICE_CHART_DATA;
     if (!cfg) return;
 
-    const commonOptions = {
+    const baseOptions = {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
@@ -13,22 +13,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     label: (ctx) => `${ctx.dataset.label} : ${ctx.parsed.y} %`
                 }
             }
-        },
-        scales: {
-            y: {
-                min: 0,
-                max: 100,
-                ticks: { callback: (v) => `${v}%`, font: { size: 11 } },
-                grid: { color: '#f1f5f9' }
-            },
-            x: {
-                ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8, font: { size: 11 } },
-                grid: { display: false }
-            }
         }
     };
 
-    // 1. Graphique Temps Réel (heure creuse en cours : ex 13h00 -> 13h34)
+    // 1. Graphique Temps Réel (heure en cours : ex 13h00 -> 13h34)
     const realtimeCtx = document.getElementById('realtimeChart');
     const realtimeChart = realtimeCtx ? new Chart(realtimeCtx, {
         type: 'line',
@@ -57,10 +45,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             ]
         },
-        options: commonOptions
+        options: {
+            ...baseOptions,
+            scales: {
+                y: {
+                    min: 0,
+                    max: 100,
+                    ticks: { callback: (v) => `${v}%`, font: { size: 11 } },
+                    grid: { color: '#f1f5f9' }
+                },
+                x: {
+                    ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8, font: { size: 11 } },
+                    grid: { display: false }
+                }
+            }
+        }
     }) : null;
 
-    // 2. Graphique Historique (heure par heure via /api/averages/{device_id})
+    // 2. Graphique Historique longue durée (7j / 30j / 1a / Tout)
     const hourlyCtx = document.getElementById('hourlyChart');
     if (hourlyCtx) {
         new Chart(hourlyCtx, {
@@ -90,7 +92,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 ]
             },
-            options: commonOptions
+            options: {
+                ...baseOptions,
+                scales: {
+                    y: {
+                        min: 0,
+                        suggestedMax: 10,
+                        ticks: { callback: (v) => `${v}%`, font: { size: 11 } },
+                        grid: { color: '#f1f5f9' }
+                    },
+                    x: {
+                        ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 10, font: { size: 11 } },
+                        grid: { display: false }
+                    }
+                }
+            }
         });
     }
 
@@ -98,7 +114,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const wsUrl = document.body.dataset.wsUrl;
     if (!wsUrl) return;
 
+    const wsStatusDot = document.getElementById('ws-status-dot');
+    const wsStatusText = document.getElementById('ws-status-text');
     const ws = new WebSocket(wsUrl);
+
+    ws.onopen = () => {
+        if (wsStatusDot) wsStatusDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+        if (wsStatusText) wsStatusText.textContent = 'WS : Connecté';
+    };
+
+    ws.onclose = () => {
+        if (wsStatusDot) wsStatusDot.className = 'w-2 h-2 rounded-full bg-rose-500';
+        if (wsStatusText) wsStatusText.textContent = 'WS : Déconnecté';
+    };
+
     ws.onmessage = (event) => {
         try {
             const { type, payload } = JSON.parse(event.data);
@@ -129,7 +158,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const date = new Date(payload.send_at);
         const parisHour = parseInt(date.toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit' }), 10);
 
-        // Si on vient de franchir une nouvelle heure creuse (ex: 13h59 -> 14h00), on réinitialise la courbe
         if (parisHour !== cfg.currentHour) {
             cfg.currentHour = parisHour;
             realtimeChart.data.labels = [];
